@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BolKhata — Voice Bill & Udhar Khata</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --inner: #0b1220;
+      --muted: #94a3b8;
+      --text: #f8fafc;
+      --accent: #22c55e;
+      --warn: #f59e0b;
+      --line: #334155;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 14px; }
+    h1 { font-size: 1.25rem; margin: 0 0 10px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 12px; }
+    .entry { background: var(--inner); border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 10px; }
+    input, select, button { border-radius: 10px; border: 1px solid var(--line); padding: 10px 12px; font-size: 0.95rem; }
+    input, select { background: var(--inner); color: var(--text); flex: 1; min-width: 110px; }
+    button { background: var(--accent); color: #052e16; font-weight: 700; cursor: pointer; border: none; }
+    button.sec { background: #334155; color: var(--text); }
+    button.warn { background: var(--warn); color: #1f1300; }
+    .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 700; }
+    .PENDING { background: #7f1d1d; color: #fecaca; }
+    .PARTIAL { background: #78350f; color: #fde68a; }
+    .ADVANCE { background: #1e3a8a; color: #bfdbfe; }
+    .SETTLED { background: #14532d; color: #bbf7d0; }
+    .small { font-size: 0.82rem; color: var(--muted); }
+    .log { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); font-size: 0.8rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <h1>BolKhata &mdash; Draft &rarr; Edit &rarr; Confirm</h1>
+
+  <div class="card">
+    <div class="row">
+      <input id="voiceInput" placeholder='Jaise: "Rahul 2 kg soyabin udhar"' />
+      <button class="sec" type="button" onclick="startVoice()">Mic</button>
+      <button type="button" onclick="parseToDraft()">Draft</button>
+    </div>
+    <div class="small" style="margin-top:6px;">
+      Jo item bologe/likhoge wahi draft mein aayega. Pehli baar rate daal doge toh agli baar yaad rahega.
+    </div>
+  </div>
+
+  <div class="card" id="draftCard" style="display:none;">
+    <div class="small">Recheck &amp; Edit Before Confirm</div>
+    <div class="row" style="margin-top:8px;">
+      <input id="dCustomer" placeholder="Customer name" />
+      <input id="dItem" list="itemHistory" placeholder="Item name" />
+      <datalist id="itemHistory"></datalist>
+      <input id="dQty" type="number" step="0.1" min="0.1" placeholder="Qty" />
+      <input id="dRate" type="number" min="0" placeholder="Rate ₹" />
+      <select id="dMode">
+        <option value="UDHAR">Udhar</option>
+        <option value="CASH">Cash</option>
+      </select>
+    </div>
+    <div class="row" style="margin-top:10px; align-items:center;">
+      <div id="dTotal" style="font-weight:700; flex:1;">Total: ₹0</div>
+      <button type="button" onclick="confirmEntry()">Confirm &amp; Lock</button>
+      <button class="sec" type="button" onclick="cancelDraft()">Cancel</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <div class="small">Udhar Khata &amp; Settlements</div>
+      <button class="sec" type="button" style="padding:6px 10px; font-size:0.8rem;" onclick="clearAll()">Reset Demo</button>
+    </div>
+    <div id="khataList"></div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "bolkhata_starter_v1";
+    let state = loadState();
+
+    function loadState() {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+        return {
+          entries: Array.isArray(parsed.entries) ? parsed.entries : [],
+          rates: parsed.rates && typeof parsed.rates === "object" ? parsed.rates : {}
+        };
+      } catch {
+        return { entries: [], rates: {} };
+      }
+    }
+
+    function save() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      refreshItemHistory();
+      render();
+    }
+
+    function titleCase(str) {
+      return String(str || "")
+        .trim()
+        .replace(/\s+/g, " ")
+        .replace(/\b\w/g, c => c.toUpperCase());
+    }
+
+    function refreshItemHistory() {
+      const dl = document.getElementById("itemHistory");
+      dl.innerHTML = Object.keys(state.rates)
+        .map(k => `<option value="${titleCase(k)}"></option>`)
+        .join("");
+    }
+
+    function calcDraftTotal() {
+      const qty = parseFloat(document.getElementById("dQty").value || 0);
+      const rate = parseFloat(document.getElementById("dRate").value || 0);
+      const total = Math.max(0, Math.round(qty * rate));
+      document.getElementById("dTotal").textContent = `Total: ₹${total}`;
+    }
+
+    ["dItem", "dQty", "dRate"].forEach(id => {
+      document.getElementById(id).addEventListener("input", () => {
+        if (id === "dItem") {
+          const key = document.getElementById("dItem").value.trim().toLowerCase();
+          if (key && state.rates[key] !== undefined) {
+            document.getElementById("dRate").value = state.rates[key];
+          }
+        }
+        calcDraftTotal();
+      });
+    });
+
+    function startVoice() {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        alert("Is viewer mein Mic API nahi hai. Text box mein likh kar Draft dabao.");
+        return;
+      }
+      const rec = new SpeechRec();
+      rec.lang = "en-IN";
+      rec.onresult = e => {
+        document.getElementById("voiceInput").value = e.results[0][0].transcript;
+        parseToDraft();
+      };
+      rec.start();
+    }
+
+    function parseToDraft() {
+      const raw = document.getElementById("voiceInput").value.trim();
+      if (!raw) return;
+
+      const cleaned = raw.replace(/[-:,]+/g, " ").replace(/\s+/g, " ").trim();
+      const parts = cleaned.split(" ");
+      const customer = titleCase(parts[0] || "Customer");
+      const mode = /\bcash\b/i.test(cleaned) ? "CASH" : "UDHAR";
+
+      let qty = 1;
+      let item = "Item";
+      const match = cleaned.match(/(\d+(?:\.\d+)?)\s*(kg|g|gm|l|liter|litre|packet|pkt|pcs)?\s+([a-zA-Z\u0900-\u097F]+)/i);
+
+      if (match) {
+        qty = parseFloat(match[1]);
+        const unit = (match[2] || "").toLowerCase();
+        if (unit === "g" || unit === "gm") qty = qty / 1000;
+        const candidate = match[3].toLowerCase();
+        if (!["udhar", "cash", "ka", "ki", "ke"].includes(candidate)) {
+          item = titleCase(candidate);
+        }
+      } else {
+        const skip = new Set([parts[0].toLowerCase(), "udhar", "cash", "ka", "ki", "ke", "kg", "g", "gm", "l", "liter", "litre"]);
+        const left = parts.slice(1).filter(w => !skip.has(w.toLowerCase()) && !/^\d+(\.\d+)?$/.test(w));
+        if (left.length) item = titleCase(left[0]);
+      }
+
+      const savedRate = state.rates[item.toLowerCase()];
+      document.getElementById("dCustomer").value = customer;
+      document.getElementById("dItem").value = item;
+      document.getElementById("dQty").value = qty;
+      document.getElementById("dRate").value = savedRate !== undefined ? savedRate : 0;
+      document.getElementById("dMode").value = mode;
+      calcDraftTotal();
+      document.getElementById("draftCard").style.display = "block";
+    }
+
+    function cancelDraft() {
+      document.getElementById("draftCard").style.display = "none";
+    }
+
+    function confirmEntry() {
+      const customer = titleCase(document.getElementById("dCustomer").value || "Customer");
+      const item = titleCase(document.getElementById("dItem").value || "Item");
+      const qty = Math.max(0.1, parseFloat(document.getElementById("dQty").value || 0));
+      const rate = Math.max(0, parseFloat(document.getElementById("dRate").value || 0));
+      const total = Math.round(qty * rate);
+      const mode = document.getElementById("dMode").value;
+      const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+      state.rates[item.toLowerCase()] = rate;
+      state.entries.unshift({
+        id: Date.now(),
+        customer,
+        item,
+        qty,
+        rate,
+        total,
+        paid: mode === "CASH" ? total : 0,
+        status: mode === "CASH" ? "SETTLED" : "PENDING",
+        logs: [`Created (${mode}) ₹${total} at ${now}`]
+      });
+
+      cancelDraft();
+      document.getElementById("voiceInput").value = "";
+      save();
+    }
+
+    function applyPayment(id, amount, mode) {
+      const entry = state.entries.find(x => x.id === id);
+      const num = parseFloat(amount);
+      if (!entry || isNaN(num) || num <= 0) return;
+
+      entry.paid += num;
+      const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      if (entry.paid === entry.total) entry.status = "SETTLED";
+      else if (entry.paid < entry.total) entry.status = "PARTIAL";
+      else entry.status = "ADVANCE";
+
+      entry.logs.push(`+${num} via ${mode} at ${now}`);
+      save();
+    }
+
+    function simUpi(id, total) {
+      const amt = prompt("Demo UPI amount enter karo (partial / exact / advance):", total);
+      if (amt !== null) applyPayment(id, amt, "UPI-AUTO");
+    }
+
+    function clearAll() {
+      if (!confirm("Saari demo entries aur saved rates clear karne hain?")) return;
+      state = { entries: [], rates: {} };
+      save();
+    }
+
+    function render() {
+      const box = document.getElementById("khataList");
+      if (!state.entries.length) {
+        box.innerHTML = '<div class="small">Abhi koi entry nahi hai. Upar "Rahul 2 kg soyabin udhar" try karo.</div>';
+        return;
+      }
+
+      box.innerHTML = state.entries.map(e => {
+        const diff = e.total - e.paid;
+        const summary = diff > 0 ? `Baki: ₹${diff}` : diff < 0 ? `Advance: ₹${Math.abs(diff)}` : "Settled";
+        return `
+          <div class="entry">
+            <div class="row" style="justify-content:space-between; align-items:center;">
+              <strong>${e.customer} &mdash; ${e.qty} ${e.item} (₹${e.total})</strong>
+              <span class="badge ${e.status}">${e.status}</span>
+            </div>
+            <div class="small" style="margin-top:4px;">Rate: ₹${e.rate} &bull; Paid: ₹${e.paid} &bull; ${summary}</div>
+            <div class="row" style="margin-top:8px;">
+              <button class="warn" type="button" onclick="applyPayment(${e.id}, ${Math.max(0, diff)}, 'CASH')">Settle Cash</button>
+              <button class="sec" type="button" onclick="simUpi(${e.id}, ${e.total})">Simulate UPI</button>
+            </div>
+            <div class="log">${e.logs.join("<br>")}</div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    refreshItemHistory();
+    render();
+  </script>
+</body>
+</html>
